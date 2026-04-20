@@ -1,0 +1,2 @@
+# static-captcha
+Pregenerated captcha
