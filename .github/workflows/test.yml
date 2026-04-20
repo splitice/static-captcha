@@ -1,0 +1,90 @@
+name: Test Static Captcha
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ------------------------------------------------------------------ #
+      # Python setup
+      # ------------------------------------------------------------------ #
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Install fonts
+        run: sudo apt-get install -y --no-install-recommends fonts-liberation
+
+      # ------------------------------------------------------------------ #
+      # Node.js setup
+      # ------------------------------------------------------------------ #
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # ------------------------------------------------------------------ #
+      # Generate captcha
+      # ------------------------------------------------------------------ #
+      - name: Generate secret key
+        run: |
+          KEY=$(python3 -c "import os; print(os.urandom(32).hex())")
+          echo "SECRET_KEY=$KEY" >> "$GITHUB_ENV"
+
+      - name: Generate captcha HTML
+        run: |
+          TEXT=$(python3 generate_captcha.py --output captcha.html)
+          echo "CAPTCHA_TEXT=$TEXT" >> "$GITHUB_ENV"
+
+      # ------------------------------------------------------------------ #
+      # Start verification server
+      # ------------------------------------------------------------------ #
+      - name: Start verification server
+        run: node server.js &
+        env:
+          PORT: 8080
+          SECRET_KEY: ${{ env.SECRET_KEY }}
+
+      - name: Wait for server to be ready
+        run: |
+          for i in $(seq 1 15); do
+            if curl -sf http://127.0.0.1:8080/ > /dev/null 2>&1; then
+              echo "Server is ready."
+              break
+            fi
+            echo "Waiting for server... ($i)"
+            sleep 1
+          done
+
+      # ------------------------------------------------------------------ #
+      # Run integration tests
+      # ------------------------------------------------------------------ #
+      - name: Run integration tests
+        run: python3 test_captcha.py
+        env:
+          CAPTCHA_TEXT: ${{ env.CAPTCHA_TEXT }}
+          CAPTCHA_HTML: captcha.html
+          SERVER_URL: http://127.0.0.1:8080
+
+      # ------------------------------------------------------------------ #
+      # Upload generated captcha as a workflow artifact
+      # ------------------------------------------------------------------ #
+      - name: Upload captcha HTML artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: captcha-html
+          path: captcha.html
