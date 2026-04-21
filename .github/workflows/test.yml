@@ -45,9 +45,14 @@ jobs:
           KEY=$(python3 -c "import os; print(os.urandom(32).hex())")
           echo "SECRET_KEY=$KEY" >> "$GITHUB_ENV"
 
+      - name: Compute bucket ID for test client (SHA-256 of 127.0.0.1)
+        run: |
+          BID=$(python3 -c "import hashlib; print(hashlib.sha256(b'127.0.0.1').hexdigest()[:16])")
+          echo "BUCKET_ID=$BID" >> "$GITHUB_ENV"
+
       - name: Generate captcha HTML
         run: |
-          TEXT=$(python3 generate_captcha.py --output captcha.html)
+          TEXT=$(python3 generate_captcha.py --output captcha.html --bucket-id "$BUCKET_ID")
           echo "CAPTCHA_TEXT=$TEXT" >> "$GITHUB_ENV"
 
       # ------------------------------------------------------------------ #
@@ -78,6 +83,8 @@ jobs:
         env:
           CAPTCHA_TEXT: ${{ env.CAPTCHA_TEXT }}
           CAPTCHA_HTML: captcha.html
+          SECRET_KEY: ${{ env.SECRET_KEY }}
+          BUCKET_ID: ${{ env.BUCKET_ID }}
           SERVER_URL: http://127.0.0.1:8080
 
       # ------------------------------------------------------------------ #

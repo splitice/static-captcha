@@ -8,20 +8,35 @@ The captcha answer is AES-256-GCM encrypted and stored in a hidden form field
 so the server can validate it without maintaining session state.
 
 Usage:
-    SECRET_KEY=<64-char hex> python3 generate_captcha.py [--output captcha.html] [--text ABCDE]
+    SECRET_KEY=<64-char hex> python3 generate_captcha.py \\
+        [--output captcha.html] [--text ABCDE] \\
+        [--bucket-id <id>] [--ttl <seconds>] [--stdout]
 
 The SECRET_KEY must be a 64-character hex string (32 bytes / 256 bits).
 If not provided, a random key is generated and printed to stderr.
 
-The captcha text is printed to stdout so callers can capture it for testing.
+Options:
+  --bucket-id   Per-client identifier embedded in the token (e.g. SHA-256 of
+                the client IP). The server re-computes it independently and
+                checks the token's value matches — preventing cross-client
+                replay attacks. Default: empty string.
+  --ttl         Token lifetime in seconds (default: 600). The server rejects
+                tokens whose expiry timestamp has passed.
+  --stdout      Write HTML to stdout instead of a file.  The captcha text is
+                NOT printed; the server does not need it (it is in the token).
+
+Without --stdout, the captcha text is printed to stdout so callers can capture
+it for testing.
 """
 
 import argparse
 import base64
 import io
+import json
 import os
 import random
 import sys
+import time
 
 from PIL import Image, ImageDraw, ImageFont
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -137,17 +152,25 @@ def _image_to_data_url(img: Image.Image) -> str:
 # Encryption
 # ---------------------------------------------------------------------------
 
-def encrypt_answer(answer: str, key_hex: str) -> str:
+def encrypt_answer(answer: str, key_hex: str, *,
+                   bucket_id: str = '', ttl: int = 600) -> str:
     """
-    Encrypt *answer* with AES-256-GCM.
+    Encrypt the captcha payload with AES-256-GCM.
+
+    The plaintext is a compact JSON object:
+        {"a": <answer>, "exp": <unix_expiry>, "bid": <bucket_id>}
 
     Returns a URL-safe base64 string (no padding) encoding:
         nonce[12] || ciphertext || tag[16]
     """
+    payload = json.dumps(
+        {'a': answer, 'exp': int(time.time()) + ttl, 'bid': bucket_id},
+        separators=(',', ':'),
+    ).encode('utf-8')
     key      = bytes.fromhex(key_hex)
     aesgcm   = AESGCM(key)
     nonce    = os.urandom(12)
-    ct_tag   = aesgcm.encrypt(nonce, answer.encode('utf-8'), None)
+    ct_tag   = aesgcm.encrypt(nonce, payload, None)
     token    = base64.urlsafe_b64encode(nonce + ct_tag)
     return token.rstrip(b'=').decode('ascii')
 
@@ -156,9 +179,10 @@ def encrypt_answer(answer: str, key_hex: str) -> str:
 # HTML generation
 # ---------------------------------------------------------------------------
 
-def generate_html(captcha_text: str, key_hex: str) -> str:
+def generate_html(captcha_text: str, key_hex: str, *,
+                  bucket_id: str = '', ttl: int = 600) -> str:
     """Return a minimal, self-contained HTML captcha form."""
-    token    = encrypt_answer(captcha_text, key_hex)
+    token    = encrypt_answer(captcha_text, key_hex, bucket_id=bucket_id, ttl=ttl)
     img      = generate_captcha_image(captcha_text)
     data_url = _image_to_data_url(img)
 
@@ -207,6 +231,18 @@ def main() -> None:
         '--text',
         help='Custom captcha text (default: random 5-character string)'
     )
+    parser.add_argument(
+        '--bucket-id', default='',
+        help='Per-client identifier embedded in the token (default: empty)'
+    )
+    parser.add_argument(
+        '--ttl', type=int, default=600,
+        help='Token lifetime in seconds (default: 600)'
+    )
+    parser.add_argument(
+        '--stdout', action='store_true',
+        help='Write HTML to stdout instead of a file'
+    )
     args = parser.parse_args()
 
     # Secret key: 32 bytes = 64 hex chars
@@ -221,13 +257,16 @@ def main() -> None:
 
     captcha_text = args.text or generate_captcha_text()
 
-    html = generate_html(captcha_text, key_hex)
+    html = generate_html(captcha_text, key_hex,
+                         bucket_id=args.bucket_id, ttl=args.ttl)
 
-    with open(args.output, 'w', encoding='utf-8') as fh:
-        fh.write(html)
-
-    # Print the captcha text to stdout so callers can capture it
-    print(captcha_text)
+    if args.stdout:
+        sys.stdout.write(html)
+    else:
+        with open(args.output, 'w', encoding='utf-8') as fh:
+            fh.write(html)
+        # Print the captcha text to stdout so callers can capture it
+        print(captcha_text)
 
 
 if __name__ == '__main__':
